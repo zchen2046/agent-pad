@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Agent Pad</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 20px; color: #fff; background: #6b7280;
+  -webkit-user-select: none; user-select: none;
+  -webkit-tap-highlight-color: rgba(0,0,0,0); -webkit-text-size-adjust: 100%;
+}
+body.s-idle { background: #6b7280; }
+body.s-working { background: #1d5fd1; }
+body.s-waiting_approval { background: #e07b00; }
+body.s-done { background: #1b8a3f; }
+body.s-error { background: #c62828; }
+body.offline { background: #333; }
+
+#wrap {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-flex-direction: column; flex-direction: column;
+  height: 100%;
+}
+#top { padding: 14px 18px 8px 18px; }
+#state { font-size: 30px; font-weight: bold; line-height: 1.2; }
+#proj { font-size: 20px; opacity: 0.9; margin-top: 2px; }
+#sub { font-size: 20px; opacity: 0.9; margin-top: 4px; min-height: 24px; }
+#main {
+  -webkit-flex: 1; flex: 1; min-height: 0;
+  margin: 4px 14px; padding: 14px 16px;
+  background: rgba(0,0,0,0.22); border-radius: 12px;
+  overflow: auto; -webkit-overflow-scrolling: touch;
+  -webkit-user-select: text; user-select: text;
+}
+#text {
+  font-size: 22px; line-height: 1.35;
+  white-space: pre-wrap; word-wrap: break-word; word-break: break-all;
+  font-family: Menlo, Courier, monospace;
+}
+#msgrow { display: -webkit-box; display: -webkit-flex; display: flex; padding: 2px 14px 4px 14px; }
+#msg {
+  -webkit-flex: 1; flex: 1; height: 68px; min-width: 0; box-sizing: border-box;
+  padding: 8px 12px; border: 0; border-radius: 10px; resize: none;
+  font-size: 22px; line-height: 1.25; font-family: inherit; color: #111; background: #fff;
+  -webkit-appearance: none; -webkit-user-select: text; user-select: text;
+}
+#b-send {
+  width: 190px; height: 68px; margin-left: 8px; border: 0; border-radius: 10px;
+  font-size: 22px; font-weight: bold; color: #fff; background: #222;
+  -webkit-appearance: none; touch-action: manipulation;
+}
+#b-send:active { opacity: 0.7; }
+#b-send[disabled] { opacity: 0.28; }
+#hint { font-size: 18px; opacity: 0.8; margin: 6px 18px 0 18px; min-height: 22px; }
+#btns { display: -webkit-box; display: -webkit-flex; display: flex; padding: 4px 8px 10px 8px; }
+.btn {
+  -webkit-flex: 1; flex: 1; height: 92px; min-height: 92px; margin: 6px;
+  border: 0; border-radius: 14px; color: #fff; font-size: 28px; font-weight: bold;
+  -webkit-appearance: none; touch-action: manipulation; -ms-touch-action: manipulation;
+}
+.btn:active { opacity: 0.7; }
+.btn[disabled] { opacity: 0.28; }
+#b-approve { background: #137a35; }
+#b-deny { background: #b3261e; }
+#b-continue { background: #0b57d0; }
+#b-stop { background: #222; }
+#offline {
+  display: none; position: absolute; left: 0; right: 0; top: 0;
+  padding: 14px; text-align: center; font-size: 26px; font-weight: bold;
+  background: #000; color: #ffd54f;
+}
+body.offline #offline { display: block; }
+</style>
+</head>
+<body class="s-idle">
+<div id="offline"></div>
+<div id="wrap">
+  <div id="top">
+    <div id="state"></div>
+    <div id="proj"></div>
+    <div id="sub"></div>
+  </div>
+  <div id="msgrow">
+    <textarea id="msg" maxlength="2000"></textarea>
+    <button id="b-send" disabled></button>
+  </div>
+  <div id="main"><div id="text"></div></div>
+  <div id="hint"></div>
+  <div id="btns">
+    <button class="btn" id="b-approve" disabled></button>
+    <button class="btn" id="b-deny" disabled></button>
+    <button class="btn" id="b-continue" disabled></button>
+    <button class="btn" id="b-stop" disabled></button>
+  </div>
+</div>
+<script>
+(function () {
+  var POLL_MS = 2000;
+  var XHR_TIMEOUT = 5000;
+  var token = '';
+  var last = null;          // latest /api/state response
+  var lastOk = 0;           // time of the last successful poll
+  var recvAt = 0;           // local time the state arrived (for countdowns)
+  var fails = 0;
+  var busy = false;         // a decision is being submitted: lock the buttons
+  var flashMsg = '';
+  var flashUntil = 0;
+
+  function $(id) { return document.getElementById(id); }
+
+  function getParam(name) {
+    var m = location.search.match(new RegExp('[?&]' + name + '=([^&]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  // ---- i18n: English / 简体中文. Language = ?lang=zh|en, else the browser language.
+  var I18N = {
+    en: {
+      offline: 'Connection lost — retrying…',
+      connecting: 'Connecting…',
+      placeholder: 'Type here, or tap the keyboard microphone to dictate',
+      send: 'Send',
+      hint: 'iPad Settings → Display & Brightness → Auto-Lock → Never, and keep it plugged in.',
+      approve: 'Approve', deny: 'Deny', cont: 'Continue', stop: 'Stop',
+      st_idle: 'Idle', st_working: 'Working', st_waiting_approval: 'Needs approval',
+      st_done: 'Waiting for you', st_error: 'Error / timeout',
+      project: 'Project: {p}', sessions: '  ({n} sessions)',
+      remaining: '{n} s left', cont_left: '"Continue" available for {n} s', queued: '{n} message(s) queued',
+      m_deny: 'Deny + note', m_deny_tip: 'Denies this request and tells Claude what you typed.',
+      m_cont: 'Send & continue', m_cont_tip: 'Sent to Claude right now as your next instruction.',
+      m_queue: 'Send (queue)',
+      m_queue_tip: 'Claude gets it after its next tool call or at the end of this turn; if it is idle, when you next prompt it.',
+      f_queued: 'Queued. Claude gets it after its next tool call or at the end of this turn.',
+      f_sent: 'Sent.',
+      f_changed: 'The state just changed. Your text is kept — tap send again.',
+      f_full: 'Queue full (max 5). Your text is kept.',
+      f_fail: 'Failed ({s}). Your text is kept.',
+      d_sent: 'Sent: {a}',
+      d_stale: 'That request expired or was already handled. Nothing was done.',
+      d_fail: 'Failed ({s}). Check the state and try again.',
+      tok_bad_t: 'Invalid token',
+      tok_bad: 'The URL is missing the token or has a wrong one. Reopen the full address printed when the server started.',
+      tok_none_t: 'Missing token',
+      tok_none: 'Open the full address printed by the server on startup (it ends with ?token=…).'
+    },
+    zh: {
+      offline: '连接断开 — 正在重试…',
+      connecting: '连接中…',
+      placeholder: '在这里打字,或点键盘上的麦克风听写',
+      send: '发送',
+      hint: 'iPad 设置 → 显示与亮度 → 自动锁定 → 永不,并保持充电。',
+      approve: '批准', deny: '拒绝', cont: '继续', stop: '停止',
+      st_idle: '空闲', st_working: '工作中', st_waiting_approval: '等待批准',
+      st_done: '等你回复', st_error: '出错 / 超时',
+      project: '项目: {p}', sessions: '  (共 {n} 个会话)',
+      remaining: '剩余 {n} 秒', cont_left: '可点“继续”还剩 {n} 秒', queued: '已排队 {n} 条留言',
+      m_deny: '拒绝并说明', m_deny_tip: '将拒绝这次请求,并把这段话告诉 Claude。',
+      m_cont: '发送并继续', m_cont_tip: '将作为你的下一条指令立刻发给 Claude。',
+      m_queue: '发送(排队)',
+      m_queue_tip: 'Claude 下次调用完工具、或本轮结束时收到;若它已空闲,则在你下次提问时收到。',
+      f_queued: '已排队,等 Claude 下次工具调用后 / 本轮结束时收到。',
+      f_sent: '已发送。',
+      f_changed: '状态刚刚变了,文字已保留,请再点一次发送。',
+      f_full: '排队已满(最多 5 条),文字已保留。',
+      f_fail: '发送失败({s}),文字已保留。',
+      d_sent: '已发送: {a}',
+      d_stale: '请求已过期或已被处理,未执行任何操作。',
+      d_fail: '发送失败({s}),请看状态后重试。',
+      tok_bad_t: '令牌无效',
+      tok_bad: '地址里缺少或带了错误的 ?token=。请用服务端启动时打印的完整地址重新打开。',
+      tok_none_t: '缺少令牌',
+      tok_none: '请用服务端启动时打印的完整地址(带 ?token=…)打开本页。'
+    }
+  };
+  var qlang = getParam('lang');
+  var lang = /^zh/i.test(qlang || navigator.language || navigator.userLanguage || '') ? 'zh' : 'en';
+
+  function t(key, vars) {
+    var s = I18N[lang][key];
+    if (vars) {
+      for (var k in vars) {
+        if (vars.hasOwnProperty(k)) { s = s.split('{' + k + '}').join(vars[k]); }
+      }
+    }
+    return s;
+  }
+
+  function applyStaticText() {
+    document.documentElement.lang = (lang === 'zh') ? 'zh' : 'en';
+    $('offline').textContent = t('offline');
+    $('state').textContent = t('connecting');
+    $('msg').setAttribute('placeholder', t('placeholder'));
+    $('b-send').textContent = t('send');
+    $('b-approve').textContent = t('approve');
+    $('b-deny').textContent = t('deny');
+    $('b-continue').textContent = t('cont');
+    $('b-stop').textContent = t('stop');
+    $('hint').textContent = t('hint');
+  }
+
+  function initToken() {
+    token = getParam('token');
+    try {
+      if (token) { window.localStorage.setItem('agentpad_token', token); }
+      else { token = window.localStorage.getItem('agentpad_token') || ''; }
+    } catch (e) { /* private mode etc.: ignore */ }
+  }
+
+  function request(method, url, body, cb) {
+    var x = new XMLHttpRequest();
+    var sep = url.indexOf('?') < 0 ? '?' : '&';
+    x.open(method, url + sep + '_=' + new Date().getTime(), true);
+    x.timeout = XHR_TIMEOUT;
+    x.setRequestHeader('X-Token', token);
+    if (body) { x.setRequestHeader('Content-Type', 'application/json'); }
+    var finished = false;
+    function done(status, data) {
+      if (finished) { return; }
+      finished = true;
+      cb(status, data);
+    }
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) { return; }
+      var data = null;
+      try { data = JSON.parse(x.responseText); } catch (e) { data = null; }
+      done(x.status, data);
+    };
+    x.onerror = function () { done(0, null); };
+    x.ontimeout = function () { done(0, null); };
+    x.send(body ? JSON.stringify(body) : null);
+  }
+
+  function stateUrl() { return '/api/state?lang=' + lang; }
+
+  function setText(el, s) {
+    if (el.textContent !== s) { el.textContent = s; }
+  }
+
+  function remainingNow(r) {
+    var left = r - Math.floor((new Date().getTime() - recvAt) / 1000);
+    return left < 0 ? 0 : left;
+  }
+
+  function render() {
+    var s = last;
+    var off = (fails >= 2) || (lastOk && (new Date().getTime() - lastOk > 7000));
+    var cls = 's-' + (s ? s.state : 'idle');
+    if (off) { cls += ' offline'; }
+    if (document.body.className !== cls) { document.body.className = cls; }
+    if (!s) { return; }
+
+    setText($('state'), I18N[lang]['st_' + s.state] || s.state);
+    setText($('proj'), s.project ? (t('project', { p: s.project }) + (s.sessions > 1 ? t('sessions', { n: s.sessions }) : '')) : '');
+    var sub = s.title || '';
+    if (s.sub) { sub += '  ·  ' + s.sub; }
+    if (s.request) { sub += '  ·  ' + t('remaining', { n: remainingNow(s.request.remaining) }); }
+    else if (s.continue_id) { sub += '  ·  ' + t('cont_left', { n: remainingNow(s.continue_remaining || 0) }); }
+    if (s.queued) { sub += '  ·  ' + t('queued', { n: s.queued }); }
+    setText($('sub'), sub);
+    setText($('text'), s.text || '');
+
+    var m = msgMode();
+    var hasText = $('msg').value.replace(/\s/g, '') !== '';
+    setText($('b-send'), m ? m.label : t('send'));
+    $('b-send').disabled = !(m && hasText && !busy);
+
+    if (new Date().getTime() < flashUntil) { setText($('hint'), flashMsg); }
+    else if (m && hasText) { setText($('hint'), m.tip); }
+    else { setText($('hint'), t('hint')); }
+
+    var hasReq = !!s.request && !busy;
+    var hasCont = !!s.continue_id && !busy;
+    $('b-approve').disabled = !hasReq;
+    $('b-deny').disabled = !hasReq;
+    $('b-stop').disabled = !hasReq;
+    $('b-continue').disabled = !hasCont;
+  }
+
+  // How the send button behaves depends on Claude's current state. The server validates the
+  // id / sid, so if the state changed meanwhile it answers 409 and the typed text is kept.
+  function msgMode() {
+    if (!last) { return null; }
+    if (last.request) {
+      return { mode: 'deny', id: last.request.id, label: t('m_deny'), tip: t('m_deny_tip') };
+    }
+    if (last.continue_id) {
+      return { mode: 'continue', id: last.continue_id, label: t('m_cont'), tip: t('m_cont_tip') };
+    }
+    if (last.sid) {
+      return { mode: 'queue', sid: last.sid, label: t('m_queue'), tip: t('m_queue_tip') };
+    }
+    return null;
+  }
+
+  function refreshNow() {
+    request('GET', stateUrl(), null, function (st, d) {
+      if (st === 200 && d) { last = d; lastOk = new Date().getTime(); recvAt = lastOk; fails = 0; }
+      render();
+    });
+  }
+
+  function sendMsg() {
+    var m = msgMode();
+    var t = $('msg').value;
+    if (!m || busy || t.replace(/\s/g, '') === '') { return; }
+    busy = true;
+    render();
+    var body = { text: t, mode: m.mode };
+    if (m.id) { body.id = m.id; }
+    if (m.sid) { body.sid = m.sid; }
+    request('POST', '/api/message', body, function (status, data) {
+      busy = false;
+      if (status === 200) {
+        $('msg').value = '';
+        flash(m.mode === 'queue' ? t('f_queued') : t('f_sent'));
+      } else if (status === 409) { flash(t('f_changed')); }
+      else if (status === 429) { flash(t('f_full')); }
+      else { flash(t('f_fail', { s: status })); }
+      render();
+      refreshNow();
+    });
+  }
+
+  function flash(msg) {
+    flashMsg = msg;
+    flashUntil = new Date().getTime() + 3000;
+  }
+
+  function poll() {
+    request('GET', stateUrl(), null, function (status, data) {
+      if (status === 200 && data) {
+        last = data; lastOk = new Date().getTime(); recvAt = lastOk; fails = 0;
+      } else if (status === 401) {
+        fails = 0;
+        last = { state: 'error', project: '', title: t('tok_bad_t'), sub: '', text: t('tok_bad'), sessions: 0 };
+      } else {
+        fails += 1;
+      }
+      render();
+      window.setTimeout(poll, POLL_MS);
+    });
+  }
+
+  function send(action, id) {
+    if (!id || busy) { return; }
+    busy = true;
+    render();
+    request('POST', '/api/decision', { id: id, action: action }, function (status, data) {
+      busy = false;
+      if (status === 200) { flash(t('d_sent', { a: action })); }
+      else if (status === 409) { flash(t('d_stale')); }
+      else { flash(t('d_fail', { s: status })); }
+      render();
+      // refresh right away instead of waiting for the next 2 s poll
+      request('GET', stateUrl(), null, function (st, d) {
+        if (st === 200 && d) { last = d; lastOk = new Date().getTime(); recvAt = lastOk; fails = 0; }
+        render();
+      });
+    });
+  }
+
+  function bind() {
+    $('b-approve').onclick = function () { if (last && last.request) { send('approve', last.request.id); } };
+    $('b-deny').onclick = function () { if (last && last.request) { send('deny', last.request.id); } };
+    $('b-stop').onclick = function () { if (last && last.request) { send('stop', last.request.id); } };
+    $('b-continue').onclick = function () { if (last && last.continue_id) { send('continue', last.continue_id); } };
+    $('b-send').onclick = sendMsg;
+    $('msg').oninput = render;
+    $('msg').onkeyup = render;
+  }
+
+  initToken();
+  applyStaticText();
+  bind();
+  if (!token) {
+    last = { state: 'error', project: '', title: t('tok_none_t'), sub: '', text: t('tok_none'), sessions: 0 };
+  }
+  render();
+  poll();
+  window.setInterval(render, 1000);   // countdowns + offline detection
+}());
+</script>
+</body>
+</html>
