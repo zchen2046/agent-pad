@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent Pad server: a relay between Claude Code hooks and a web page on an iPad.
+"""Agent Pad server: a relay between coding-agent hooks (Claude Code, TRAE) and a web page on an iPad.
 
 Python standard library only. One process, many threads. A hook call blocks here
 until a button is pressed on the iPad (or a timeout / disconnect happens).
@@ -177,10 +177,13 @@ def get_session(payload):
     s = SESSIONS.get(sid)
     if s is None:
         s = {"sid": sid, "project": "?", "cwd": "", "state": "idle", "updated": t,
+             "agent": payload.get("agent") or "Claude Code",
              "last_output": "", "last_prompt": "", "last_tool": "", "note": "", "error": "",
              "queued": [],   # messages queued from the iPad, delivered at the next hook opportunity
              "stopped": False}
         SESSIONS[sid] = s
+    if payload.get("agent"):
+        s["agent"] = payload["agent"]
     cwd = payload.get("cwd") or s["cwd"]
     if cwd:
         s["cwd"] = cwd
@@ -191,8 +194,9 @@ def get_session(payload):
 
 def summarize_tool(name, tool_input):
     ti = tool_input if isinstance(tool_input, dict) else {}
-    if name == "Bash" and ti.get("command"):
-        detail = str(ti["command"])
+    # Claude Code calls the shell tool "Bash", TRAE calls it "RunCommand"
+    if name in ("Bash", "RunCommand") and (ti.get("command") or ti.get("cmd")):
+        detail = str(ti.get("command") or ti.get("cmd"))
         if ti.get("description"):
             detail = "%s\n\n# %s" % (detail, ti["description"])
     elif ti.get("file_path"):
@@ -240,12 +244,12 @@ def wait_for(p, conn):
 I18N = {
     "en": {
         "idle": "Idle",
-        "wait_events": "Waiting for Claude Code events…",
+        "wait_events": "Waiting for agent events…",
         "needs_approval": "Needs approval: %s",
         "more_queued": "%d more request(s) queued",
-        "done": "Claude replied — waiting for you",
+        "done": "%s replied — waiting for you",
         "no_text": "(no text output this turn)",
-        "working": "Claude is working…",
+        "working": "%s is working…",
         "last_tool": "Last tool: %s",
         "error": "Error / timeout",
         "timeout_terminal": "No reply to the permission request (%s) within %d s. "
@@ -255,12 +259,12 @@ I18N = {
     },
     "zh": {
         "idle": "空闲",
-        "wait_events": "等待 Claude Code 的事件…",
+        "wait_events": "等待 Agent 的事件…",
         "needs_approval": "等待批准: %s",
         "more_queued": "还有 %d 个请求排队",
-        "done": "Claude 已回复,等你输入",
+        "done": "%s 已回复,等你输入",
         "no_text": "(本轮没有文字输出)",
-        "working": "Claude 正在工作…",
+        "working": "%s 正在工作…",
         "last_tool": "最近工具: %s",
         "error": "出错 / 超时",
         "timeout_terminal": "权限请求(%s)等待 %d 秒无回复。已回退到终端,请到终端处理。",
@@ -286,13 +290,14 @@ def build_view(lang="en"):
             s = max(SESSIONS.values(), key=lambda v: v["updated"]) if SESSIONS else None
         out = {"server_time": t, "perm_timeout": PERM_TIMEOUT, "request": None,
                "continue_id": None, "pending_count": len(perms),
-               "sessions": len(SESSIONS), "sid": "", "queued": 0}
+               "sessions": len(SESSIONS), "sid": "", "queued": 0, "agent": ""}
         if s is None:
             out.update(state="idle", project="", title=tr(lang, "idle"), sub="", text=tr(lang, "wait_events"))
             return out
         state = s["state"]
+        agent = s.get("agent") or "Agent"
         out.update(state=state, project=s["project"], session=s["sid"][:8], sub="", updated=s["updated"],
-                   sid=s["sid"], queued=len(s["queued"]))
+                   sid=s["sid"], queued=len(s["queued"]), agent=agent)
         if req is not None:
             out["request"] = {"id": req.id, "tool": req.tool, "remaining": max(0, int(req.deadline - t))}
             out["title"] = tr(lang, "needs_approval") % req.tool
@@ -305,10 +310,10 @@ def build_view(lang="en"):
             out["continue_id"] = stops[0].id
             out["continue_remaining"] = max(0, int(stops[0].deadline - t))
         if state == "done":
-            out["title"] = tr(lang, "done")
+            out["title"] = tr(lang, "done") % agent
             out["text"] = s["last_output"] or tr(lang, "no_text")
         elif state == "working":
-            out["title"] = tr(lang, "working")
+            out["title"] = tr(lang, "working") % agent
             out["sub"] = (tr(lang, "last_tool") % s["last_tool"]) if s["last_tool"] else ""
             out["text"] = s["last_output"] or s["last_prompt"] or ""
         elif state == "error":
@@ -424,7 +429,7 @@ def hook_permission(payload, conn):
     if result == "approve":
         return {"action": "allow"}
     if result == "stop":
-        return {"action": "deny", "interrupt": True, "message": "Denied from Agent Pad (iPad); stop here."}
+        return {"action": "stop", "message": "Denied from Agent Pad (iPad); stop here."}
     if p.message:
         return {"action": "deny", "message": "Denied from Agent Pad (iPad). The user says: " + p.message}
     return {"action": "deny", "message": "Denied from Agent Pad (iPad)."}

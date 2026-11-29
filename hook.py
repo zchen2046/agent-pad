@@ -12,6 +12,7 @@ Environment variables (optional):
   AGENTPAD_PERM_MAX   max seconds this script waits on a permission request, default 125
                       (must be >= the server's AGENTPAD_PERM_TIMEOUT and < this hook's timeout in settings.json)
   AGENTPAD_STOP_MAX   max seconds to wait on a Stop event, default 60 (same rule)
+  AGENTPAD_AGENT      agent name shown on the pad, default "Claude Code"
 """
 import json
 import os
@@ -35,6 +36,7 @@ def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         ev = payload.get("hook_event_name") or ""
+        payload["agent"] = os.environ.get("AGENTPAD_AGENT", "Claude Code")
         base = os.environ.get("AGENTPAD_URL", "http://127.0.0.1:8765").rstrip("/")
         if ev == "PermissionRequest":
             path, timeout = "/hook/permission", float(os.environ.get("AGENTPAD_PERM_MAX", "125"))
@@ -51,10 +53,12 @@ def main():
         if ev == "PermissionRequest":
             if action == "allow":
                 decision = {"behavior": "allow"}
+            elif action == "stop":
+                # the server reports "Stop" as its own action; for Claude Code that is deny + interrupt
+                decision = {"behavior": "deny", "interrupt": True,
+                            "message": resp.get("message") or "Denied from Agent Pad."}
             elif action == "deny":
                 decision = {"behavior": "deny", "message": resp.get("message") or "Denied from Agent Pad."}
-                if resp.get("interrupt"):
-                    decision["interrupt"] = True
             else:
                 return 0
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
@@ -62,7 +66,7 @@ def main():
         elif ev == "Stop" and action == "continue":
             sys.stdout.write(json.dumps({"decision": "block", "reason": resp.get("reason") or "Please continue."}))
         elif ev in ("UserPromptSubmit", "PostToolUse") and action == "inject" and resp.get("text"):
-            # iPad 上排队的留言:作为附加上下文交给 Claude(下一次工具调用后 / 下一条提问时到达)
+            # messages queued on the iPad: hand them to Claude as additional context (after the next tool call / at the next prompt)
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": ev, "additionalContext": resp["text"]}}))
     except Exception:

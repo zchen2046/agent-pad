@@ -93,10 +93,18 @@ class Srv(object):
 
     def hook(self, payload, env_extra=None):
         """像 Claude Code 一样调用 hook.py。返回 (stdout, returncode, 耗时)。"""
+        return self.run_script("hook.py", payload, env_extra)
+
+    def trae(self, payload, env_extra=None):
+        """像 TRAE 一样调用 trae_hook.py。返回 (stdout, returncode, 耗时)。"""
+        return self.run_script("trae_hook.py", payload, env_extra)
+
+    def run_script(self, script, payload, env_extra=None):
+        data = payload if isinstance(payload, str) else json.dumps(payload)
         e = dict(os.environ, AGENTPAD_URL=self.url, AGENTPAD_TOKEN=TOKEN, AGENTPAD_DATA_DIR=self.data)
         e.update(env_extra or {})
         t0 = time.time()
-        r = subprocess.run([sys.executable, os.path.join(HERE, "hook.py")], input=json.dumps(payload),
+        r = subprocess.run([sys.executable, os.path.join(HERE, script)], input=data,
                            capture_output=True, text=True, env=e, timeout=60)
         return r.stdout, r.returncode, time.time() - t0
 
@@ -106,14 +114,25 @@ def perm_payload(cmd="rm -rf build/", sid="s1"):
             "tool_name": "Bash", "tool_input": {"command": cmd, "description": "clean"}}
 
 
-def run_hook_async(srv, payload, env_extra=None):
+def trae_payload(cmd="rm -rf build/", sid="t1"):
+    """TRAE 的 PreToolUse:工具名是 RunCommand,带 tool_use_id / llm_tool_name。"""
+    return {"session_id": sid, "cwd": "/Users/x/trae-proj", "hook_event_name": "PreToolUse",
+            "tool_use_id": "tc-1", "tool_name": "RunCommand", "llm_tool_name": "RunCommand",
+            "tool_input": {"command": cmd, "description": "clean"}}
+
+
+def run_async(fn, payload, env_extra=None):
     box = {}
 
     def go():
-        box["out"] = srv.hook(payload, env_extra)
+        box["out"] = fn(payload, env_extra)
     t = threading.Thread(target=go)
     t.start()
     return t, box
+
+
+def run_hook_async(srv, payload, env_extra=None):
+    return run_async(srv.hook, payload, env_extra)
 
 
 def main():
@@ -302,6 +321,93 @@ def main():
         out, _, _ = srv.hook(dict(base, hook_event_name="PostToolUse", tool_name="Edit"))
         ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         check("多条留言一次送达且顺序保持", all(("m%d" % i) in ctx for i in range(5)) and ctx.index("m0") < ctx.index("m4"), ctx)
+
+        print("== TRAE 适配层(trae_hook.py)")
+        with open(os.path.join(HERE, "hooks.trae.example.json"), encoding="utf-8") as f:
+            tcfg = json.load(f)
+        check("TRAE 示例配置: version=1 且 PreToolUse 只匹配 RunCommand",
+              tcfg.get("version") == 1 and tcfg["hooks"]["PreToolUse"][0]["matcher"] == "RunCommand", tcfg.get("version"))
+        check("TRAE 示例配置: 覆盖 6 个事件",
+              set(tcfg["hooks"]) == {"PreToolUse", "Stop", "Notification", "UserPromptSubmit",
+                                     "PostToolUse", "SessionStart"}, sorted(tcfg["hooks"]))
+
+        t, box = run_async(srv.trae, trae_payload("rm -rf build/"))
+        s, dt = srv.wait_state(lambda s: s["state"] == "waiting_approval")
+        check("TRAE PreToolUse -> waiting_approval (%.2fs)" % dt, s["state"] == "waiting_approval", s)
+        check("面板显示 agent=Trae 与项目名", s.get("agent") == "Trae" and s["project"] == "trae-proj", s)
+        check("面板显示 RunCommand 的命令",
+              s["request"] and s["request"]["tool"] == "RunCommand" and "rm -rf build/" in s["text"], s)
+        srv.call("POST", "/api/decision", {"id": s["request"]["id"], "action": "approve"})
+        t.join(10)
+        out, rc, _ = box["out"]
+        ho = json.loads(out)["hookSpecificOutput"]
+        check("TRAE 批准 -> permissionDecision=allow(不是 Claude 的 decision.behavior)",
+              rc == 0 and ho["hookEventName"] == "PreToolUse" and ho["permissionDecision"] == "allow"
+              and "decision" not in ho, out)
+
+        t, box = run_async(srv.trae, trae_payload("git push --force"))
+        s, _ = srv.wait_state(lambda s: s["state"] == "waiting_approval")
+        rid_t = s["request"]["id"]
+        check("TRAE 拒绝并说明 -> 200",
+              srv.call("POST", "/api/message", {"text": "先别推", "mode": "deny", "id": rid_t})[0] == 200)
+        t.join(10)
+        ho = json.loads(box["out"][0])["hookSpecificOutput"]
+        check("TRAE 拒绝 -> permissionDecision=deny + 理由带上你的话",
+              ho["permissionDecision"] == "deny" and "先别推" in ho["permissionDecisionReason"], ho)
+
+        t, box = run_async(srv.trae, trae_payload("npm publish"))
+        s, _ = srv.wait_state(lambda s: s["state"] == "waiting_approval")
+        srv.call("POST", "/api/decision", {"id": s["request"]["id"], "action": "stop"})
+        t.join(10)
+        j = json.loads(box["out"][0])
+        check("TRAE 停止 -> continue:false + stopReason", j.get("continue") is False and j.get("stopReason"), j)
+
+        out, rc, dur = srv.trae(trae_payload("sleep 1"))
+        check("TRAE 审批超时 -> 无输出、exit 0(交还 TRAE 自己的确认流程) (%.1fs)" % dur,
+              out == "" and rc == 0 and 2.5 < dur < 6, (out, rc, dur))
+
+        base_t = {"session_id": "t1", "cwd": "/Users/x/trae-proj"}
+        out, rc, _ = srv.trae(dict(base_t, hook_event_name="SessionStart", source="startup"))
+        check("TRAE SessionStart 无输出、会话登记为 Trae",
+              out == "" and rc == 0 and srv.state()["agent"] == "Trae", (out, srv.state()))
+        out, rc, _ = srv.trae(dict(base_t, hook_event_name="UserPromptSubmit", prompt="跑一下测试"))
+        check("TRAE UserPromptSubmit -> working", out == "" and srv.state()["state"] == "working", srv.state())
+        s = srv.state("en")
+        check("英文标题带上 agent 名字", s["title"] == "Trae is working…", s["title"])
+        out, rc, _ = srv.trae(dict(base_t, hook_event_name="PostToolUse", tool_name="RunCommand",
+                                   tool_input={"command": "pytest"}, tool_response={"ok": True}))
+        s = srv.state()
+        check("TRAE PostToolUse -> working 且显示最近工具", out == "" and "RunCommand" in s["sub"], s)
+        out, rc, _ = srv.trae(dict(base_t, hook_event_name="Notification",
+                                   notification_type="permission_prompt", message="等待确认"))
+        s = srv.state()
+        check("TRAE Notification 只加提示、不改状态",
+              out == "" and s["state"] == "working" and "等待确认" in s["sub"], s)
+
+        check("TRAE 排队留言 -> 200",
+              srv.call("POST", "/api/message", {"text": "顺便跑 lint", "mode": "queue", "sid": "t1"})[0] == 200)
+        out, rc, _ = srv.trae(dict(base_t, hook_event_name="PostToolUse", tool_name="Edit"))
+        ho = json.loads(out)["hookSpecificOutput"]
+        check("TRAE PostToolUse 回传 additionalContext",
+              ho["hookEventName"] == "PostToolUse" and "顺便跑 lint" in ho["additionalContext"], ho)
+
+        stop_t = dict(base_t, hook_event_name="Stop", stop_hook_active=False, loop_count=0,
+                      last_assistant_message="改完了。")
+        t, box = run_async(srv.trae, stop_t)
+        s, _ = srv.wait_state(lambda s: s["state"] == "done" and s["continue_id"])
+        check("TRAE Stop -> done(绿)+ 继续窗口", s["state"] == "done" and bool(s["continue_id"]), s)
+        srv.call("POST", "/api/decision", {"id": s["continue_id"], "action": "continue"})
+        t.join(10)
+        j = json.loads(box["out"][0])
+        check("TRAE 继续 -> decision:block + reason", j.get("decision") == "block" and j.get("reason"), j)
+        out, rc, dur = srv.trae(stop_t)
+        check("TRAE Stop 窗口超时 -> 无输出 (%.1fs)" % dur, out == "" and rc == 0 and 2.5 < dur < 6, (out, dur))
+
+        out, rc, dur = srv.trae("not json")
+        check("TRAE 输入不是 JSON -> 静默 exit 0", out == "" and rc == 0, (out, rc))
+        dead = "http://127.0.0.1:%d" % free_port()
+        out, rc, dur = srv.trae(trae_payload(), {"AGENTPAD_URL": dead})
+        check("TRAE 服务不可用 -> 立即静默 exit 0 (%.2fs)" % dur, out == "" and rc == 0 and dur < 3, (out, rc, dur))
 
         log = open(os.path.join(srv.data, "agentpad.log"), encoding="utf-8").read()
         check("日志记录了留言排队与送达", "MESSAGE QUEUED" in log and "MESSAGE DELIVERED via PostToolUse" in log and

@@ -255,7 +255,9 @@ body.offline #offline { display: block; }
     if (!s) { return; }
 
     setText($('state'), I18N[lang]['st_' + s.state] || s.state);
-    setText($('proj'), s.project ? (t('project', { p: s.project }) + (s.sessions > 1 ? t('sessions', { n: s.sessions }) : '')) : '');
+    var proj = s.project ? (t('project', { p: s.project }) + (s.sessions > 1 ? t('sessions', { n: s.sessions }) : '')) : '';
+    if (s.agent) { proj = proj ? (s.agent + '  ·  ' + proj) : s.agent; }
+    setText($('proj'), proj);
     var sub = s.title || '';
     if (s.sub) { sub += '  ·  ' + s.sub; }
     if (s.request) { sub += '  ·  ' + t('remaining', { n: remainingNow(s.request.remaining) }); }

@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "RunCommand",
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 130 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "loop_limit": 8,
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 65 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 10 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 /path/to/agent-pad/trae_hook.py", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

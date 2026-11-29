@@ -9,7 +9,7 @@
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
-Agent Pad 把闲置的平板变成 [Claude Code](https://code.claude.com) 的小看板和遥控器:屏幕颜色随 Claude 的状态变化,显示它想执行的命令,提供大块的 **批准 / 拒绝 / 停止 / 继续** 按钮,还有一个可以打字(或听写)的回复框。
+Agent Pad 把闲置的平板变成 [Claude Code](https://code.claude.com)(以及实验性的 [TRAE](https://docs.trae.ai/ide/hook-configuration-reference))的小看板和遥控器:屏幕颜色随 Claude 的状态变化,显示它想执行的命令,提供大块的 **批准 / 拒绝 / 停止 / 继续** 按钮,还有一个可以打字(或听写)的回复框。
 
 它是为 **iPad 4(iOS 10.3.3)** 做的——这种设备已经装不了现代 App,所以页面是纯 ES5 + `XMLHttpRequest`(约 16 KB,无框架),服务端是只用 Python 标准库的单文件。一切都在你的局域网内:没有云、不用账号、不依赖推送服务。
 
@@ -37,7 +37,7 @@ Claude Code ──hook──> hook.py ──HTTP──> server.py <──2 s pol
                          └── allow / deny ──┘   (the hook blocks until a button is pressed)
 ```
 
-Claude Code 在下列事件上调用 `hook.py`,它把事件 JSON 转给服务端,再把答案按 Claude Code 要求的格式打印回去。
+Claude Code 在下列事件上调用 `hook.py`,它把事件 JSON 转给服务端,再把答案按 Claude Code 要求的格式打印回去。(TRAE 用 `trae_hook.py`,并用 `PreToolUse` 代替 `PermissionRequest`——见[接入 TRAE](#接入-trae实验性)。)
 
 | 事件 | Agent Pad 的处理 |
 |---|---|
@@ -84,6 +84,35 @@ echo '{"session_id":"t1","cwd":"/tmp/demo","hook_event_name":"PermissionRequest"
 
 iPad 会变橙,点批准后这条命令会打印出 `allow` 的决定。
 
+## 接入 TRAE(实验性)
+
+TRAE 没有 `PermissionRequest` 事件。它的 hook 体系([官方参考](https://docs.trae.ai/ide/hook-configuration-reference))通过 `PreToolUse` 拦截工具调用,输出字段也和 Claude Code 不同——所以 TRAE 用单独的入口 **`trae_hook.py`**。两种 agent 可以共用一个服务端;面板上会标出请求来自哪个 agent(例如 `Trae · 项目: my-app`)。
+
+1. **启动服务**,和上面一样。
+2. **添加 hooks。** 把 `hooks.trae.example.json` 合并进 TRAE 的 `hooks.json`(把 `/path/to/agent-pad` 换成真实路径)。按 TRAE 文档,全局配置在 `~/.trae/hooks.json`(Windows:`%userprofile%/.trae/hooks.json`),项目级配置在 `<项目>/.trae/hooks.json`;国内版(TRAE CN)用 `~/.trae-cn/hooks.json`。也可以在"设置 → Hooks"里直接打开这个文件。**是合并,不要覆盖。**
+3. **在 iPad 上打开面板**,和平时一样。
+
+需要知道:
+
+- 示例只在 `"matcher": "RunCommand"`(终端命令)时找你批准。改成 `"RunCommand|Write|Edit"` 可以把写文件也纳入,`".*"` 则是所有工具。与 Claude Code 的 `PermissionRequest`(只在需要权限时触发)不同,`PreToolUse` 在**每一次**命中的调用上都会触发——matcher 越宽,被打断得越多。
+- 不要用 TRAE 的"导入 Claude Code 的 hooks"开关来复用 Claude 的配置:TRAE 文档提醒同名事件的输入输出字段可能不同,而且两边都启用时 TRAE 会合并执行。
+- 超时:服务端 `AGENTPAD_PERM_TIMEOUT`(120)< `AGENTPAD_TRAE_PERM_MAX`(125)≤ `hooks.json` 里的 `timeout`(130)。TRAE 的默认 hook 超时只有 30 秒,所以请保留示例里显式写的 timeout。示例的 Stop 组设了 `"loop_limit": 8`(TRAE 默认是 5)。
+- 如果 hook 连不上 `127.0.0.1:8765`(例如在沙箱里运行),请给 hook 设置对应的 `AGENTPAD_URL`。
+
+两种 agent 的区别:
+
+| | Claude Code | TRAE |
+|---|---|---|
+| 审批事件 | `PermissionRequest`(仅在需要权限时) | `PreToolUse`(每次命中的工具调用) |
+| 批准 | `decision.behavior = allow` | `permissionDecision = allow` |
+| 拒绝 | `behavior = deny` + message | `permissionDecision = deny` + `permissionDecisionReason` |
+| 停止 | `deny` + `interrupt: true` | `{"continue": false, "stopReason": …}` |
+| 排队留言 | `additionalContext` | 同(`UserPromptSubmit` / `PostToolUse`) |
+| 继续 | Stop hook `decision: block` | 同 |
+| 终端工具名 | `Bash` | `RunCommand` |
+
+**状态:** 按 TRAE 官方 hook 参考实现,并有模拟测试覆盖,但**尚未在真实 TRAE 会话中验证**。欢迎反馈。
+
 ## 四个按钮的真实语义
 
 | 按钮 | 什么时候可点 | 效果 |
@@ -129,7 +158,7 @@ Claude 完全空闲时没有任何 hook 在运行,什么都推不进去——留
 | `AGENTPAD_STOP_WAIT` | `30` | "继续"窗口保持的秒数;`0` = 关闭 |
 | `AGENTPAD_CONTINUE_REASON` | `Please continue.` | 不带文字点"继续"时告诉 Claude 的话 |
 
-`hook.py` 读取 `AGENTPAD_URL`(默认 `http://127.0.0.1:8765`)和 `AGENTPAD_TOKEN`(否则读 `~/.agentpad/token`)。页面地址后加 `?lang=en` 或 `?lang=zh` 可强制界面语言。
+`hook.py` 读取 `AGENTPAD_URL`(默认 `http://127.0.0.1:8765`)、`AGENTPAD_TOKEN`(否则读 `~/.agentpad/token`)和 `AGENTPAD_AGENT`(面板上显示的名字,默认 `Claude Code`;`trae_hook.py` 默认 `Trae`)。页面地址后加 `?lang=en` 或 `?lang=zh` 可强制界面语言。
 
 ### 超时的大小关系
 
@@ -163,7 +192,8 @@ server AGENTPAD_PERM_TIMEOUT (120)  <  hook.py AGENTPAD_PERM_MAX (125)  <  "time
 
 - 作者用 **iPad 4、iOS 10.3.3(Safari)** 和 macOS 上的 **Claude Code 2.1.97** 构建并测试。测试套件也在 CI 里的 Linux 上运行。Windows 未测试。
 - iPad 键盘听写**尚未在真机上验证**。
-- Claude Code 的 hook 行为可能随版本变化。升级后出问题,请带上你的 Claude Code 版本号提 issue。
+- TRAE 支持是**实验性**的:尚未在真实 TRAE 会话中验证(见上文)。
+- Claude Code 和 TRAE 的 hook 行为可能随版本变化。升级后出问题,请带上你的 Claude Code 版本号提 issue。
 - 尚未实现:同时在多个会话间切换(服务端已区分会话;页面显示有待批准请求的会话,否则显示最近活跃的)、选择题的动态按钮、预设指令、提示音、历史页。
 
 ## 测试

@@ -6,7 +6,7 @@ Thanks for considering a contribution! Bug reports, compatibility notes (other d
 
 - **Server and hook: Python standard library only.** No third-party dependencies — that is a core feature. Target Python 3.9+.
 - **`pad.html` must stay ES5 + XMLHttpRequest** so it keeps working on iOS 10 Safari: no `let` / `const`, arrow functions, template strings, `fetch`, `async` / `await`, modules, CSS variables or CSS grid. Use `-webkit-` prefixes for flexbox. Keep the first load small (the test enforces < 50 KB).
-- **The hook must never hang Claude Code.** Any failure path in `hook.py` must exit 0 with no output so Claude Code falls back to its own prompt.
+- **A hook must never hang the agent.** Any failure path in `hook.py` / `trae_hook.py` must exit 0 with no output so the agent falls back to its own prompt. Keep each adapter's output format in its own file; the server stays agent-neutral (it only returns `allow` / `deny` / `stop` / `continue` / `inject`).
 - **Never render hook or user text as HTML.** Use `textContent`, not `innerHTML`.
 - Anything that changes behaviour needs a test in `test_sim.py`.
 - **Documentation is bilingual.** If you change `README.md`, update `README.zh-CN.md` too (and vice versa). Keep code blocks, commands and config names identical; translate only prose. If you only speak one of the languages, say so in the PR and a maintainer will help.

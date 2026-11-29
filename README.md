@@ -9,7 +9,7 @@ English | [简体中文](README.zh-CN.md)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
-Agent Pad turns a spare tablet into a small dashboard and remote control for [Claude Code](https://code.claude.com): the screen changes colour with Claude's state, shows the command it wants to run, and gives you big **Approve / Deny / Stop / Continue** buttons plus a box to type (or dictate) a reply.
+Agent Pad turns a spare tablet into a small dashboard and remote control for [Claude Code](https://code.claude.com) (and, experimentally, [TRAE](https://docs.trae.ai/ide/hook-configuration-reference)): the screen changes colour with Claude's state, shows the command it wants to run, and gives you big **Approve / Deny / Stop / Continue** buttons plus a box to type (or dictate) a reply.
 
 It was built for an **iPad 4 running iOS 10.3.3** — hardware that can no longer run modern apps — so the page is plain ES5 + `XMLHttpRequest` (about 16 KB, no framework) and the server is a single Python file using only the standard library. Everything stays on your local network: no cloud, no account, no push service.
 
@@ -35,7 +35,7 @@ Claude Code ──hook──> hook.py ──HTTP──> server.py <──2 s pol
                          └── allow / deny ──┘   (the hook blocks until a button is pressed)
 ```
 
-Claude Code calls `hook.py` on these events. `hook.py` forwards the JSON to the server and prints the answer in the format Claude Code expects.
+Claude Code calls `hook.py` on these events. `hook.py` forwards the JSON to the server and prints the answer in the format Claude Code expects. (TRAE uses `trae_hook.py` and `PreToolUse` instead of `PermissionRequest` — see [Using it with TRAE](#using-it-with-trae-experimental).)
 
 | Event | What Agent Pad does |
 |---|---|
@@ -82,6 +82,35 @@ echo '{"session_id":"t1","cwd":"/tmp/demo","hook_event_name":"PermissionRequest"
 
 The iPad turns orange; tap Approve and the command prints an `allow` decision.
 
+## Using it with TRAE (experimental)
+
+TRAE has no `PermissionRequest` event. Its hook system ([official reference](https://docs.trae.ai/ide/hook-configuration-reference)) gates tool calls through `PreToolUse` instead, and its output fields differ from Claude Code's — so TRAE uses its own entry point, **`trae_hook.py`**. Both agents can share one server; the pad shows which agent a request comes from (for example `Trae · Project: my-app`).
+
+1. **Start the server** exactly as above.
+2. **Add the hooks.** Merge `hooks.trae.example.json` into TRAE's `hooks.json` (replace `/path/to/agent-pad` with the real path). Per TRAE's docs the file is `~/.trae/hooks.json` for global hooks (Windows: `%userprofile%/.trae/hooks.json`) or `<project>/.trae/hooks.json` for one project; the Chinese edition (TRAE CN) uses `~/.trae-cn/hooks.json`. Settings → Hooks can open the file for you. **Merge, don't overwrite.**
+3. **Open the pad** on the iPad as usual.
+
+Good to know:
+
+- The example only asks for approval on `"matcher": "RunCommand"` (terminal commands). Use `"RunCommand|Write|Edit"` to include file writes, or `".*"` for every tool. Unlike Claude Code's `PermissionRequest` (fires only when a permission is needed), `PreToolUse` fires on **every** matching call — the wider the matcher, the more you will be interrupted.
+- Don't use TRAE's "import hooks from Claude Code" switch to reuse the Claude setup: TRAE's docs warn that input/output fields of same-named events can differ, and if both are enabled TRAE runs them combined.
+- Timeouts: server `AGENTPAD_PERM_TIMEOUT` (120) < `AGENTPAD_TRAE_PERM_MAX` (125) ≤ the `timeout` in `hooks.json` (130). TRAE's default hook timeout is only 30 s, so keep the explicit timeouts from the example. The example's Stop group sets `"loop_limit": 8` (TRAE's default is 5).
+- If your hooks cannot reach `127.0.0.1:8765` (for example because they run sandboxed), set `AGENTPAD_URL` for the hook accordingly.
+
+How the two agents differ:
+
+| | Claude Code | TRAE |
+|---|---|---|
+| Approval event | `PermissionRequest` (only when permission is needed) | `PreToolUse` (every matching tool call) |
+| Approve | `decision.behavior = allow` | `permissionDecision = allow` |
+| Deny | `behavior = deny` + message | `permissionDecision = deny` + `permissionDecisionReason` |
+| Stop | `deny` + `interrupt: true` | `{"continue": false, "stopReason": …}` |
+| Queued messages | `additionalContext` | same (`UserPromptSubmit` / `PostToolUse`) |
+| Continue | Stop hook `decision: block` | same |
+| Shell tool name | `Bash` | `RunCommand` |
+
+**Status:** implemented against TRAE's official hook reference and covered by simulated tests, but **not yet verified in a live TRAE session**. Reports welcome.
+
 ## The buttons — what they really do
 
 | Button | Available when | Effect |
@@ -127,7 +156,7 @@ Environment variables, set when starting `server.py`:
 | `AGENTPAD_STOP_WAIT` | `30` | seconds the Continue window stays open; `0` disables it |
 | `AGENTPAD_CONTINUE_REASON` | `Please continue.` | what Claude is told when you tap Continue without text |
 
-`hook.py` reads `AGENTPAD_URL` (default `http://127.0.0.1:8765`) and `AGENTPAD_TOKEN` (else `~/.agentpad/token`). Add `?lang=en` or `?lang=zh` to the page URL to override the UI language.
+`hook.py` reads `AGENTPAD_URL` (default `http://127.0.0.1:8765`), `AGENTPAD_TOKEN` (else `~/.agentpad/token`) and `AGENTPAD_AGENT` (the name shown on the pad, default `Claude Code`; `trae_hook.py` defaults to `Trae`). Add `?lang=en` or `?lang=zh` to the page URL to override the UI language.
 
 ### Timeout ordering
 
@@ -161,7 +190,8 @@ Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 - Built and tested by the author with an **iPad 4, iOS 10.3.3 (Safari)** and **Claude Code 2.1.97** on macOS. The test suite also runs on Linux in CI. Windows is untested.
 - Keyboard dictation from the iPad is **not verified** on a device.
-- Claude Code's hook behaviour can change between versions. If something breaks after an upgrade, please open an issue with your Claude Code version.
+- TRAE support is **experimental**: not yet verified in a live TRAE session (see above).
+- Claude Code's and TRAE's hook behaviour can change between versions. If something breaks after an upgrade, please open an issue with your Claude Code version.
 - Not implemented: switching between several simultaneous sessions (the server tracks them; the page shows the one with a pending request, else the most recent), dynamic buttons for multiple-choice questions, preset commands, sound alerts, history page.
 
 ## Testing
