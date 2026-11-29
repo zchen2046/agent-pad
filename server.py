@@ -26,6 +26,7 @@ import os
 import secrets
 import select
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -602,6 +603,14 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
     allow_reuse_address = True
+
+    def server_bind(self):
+        # http.server's default calls socket.getfqdn(), a reverse-DNS lookup that can stall startup
+        # for a long time on some networks / CI runners. We don't need the name.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
 
 def main():
