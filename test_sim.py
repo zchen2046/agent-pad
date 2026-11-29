@@ -41,20 +41,28 @@ class Srv(object):
         e = dict(os.environ, AGENTPAD_HOST="127.0.0.1", AGENTPAD_PORT=str(self.port),
                  AGENTPAD_TOKEN=TOKEN, AGENTPAD_DATA_DIR=self.data)
         e.update({k: str(v) for k, v in env.items()})
+        self.errpath = os.path.join(self.data, "server-stderr.txt")
+        self.errf = open(self.errpath, "wb")
         self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "server.py")], env=e,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=self.errf)
         self.url = "http://127.0.0.1:%d" % self.port
-        for _ in range(50):
+        deadline = time.time() + 30
+        while time.time() < deadline and self.proc.poll() is None:
             try:
-                socket.create_connection(("127.0.0.1", self.port), 0.2).close()
+                socket.create_connection(("127.0.0.1", self.port), 0.5).close()
                 return
             except OSError:
-                time.sleep(0.1)
-        raise RuntimeError("server did not start")
+                time.sleep(0.2)
+        self.errf.flush()
+        with open(self.errpath, "rb") as f:
+            err = f.read().decode("utf-8", "replace")
+        raise RuntimeError("server did not start (exit code %s, port %d). stderr:\n%s" % (
+            self.proc.poll(), self.port, err))
 
     def stop(self):
         self.proc.terminate()
         self.proc.wait(5)
+        self.errf.close()
 
     # 模拟 iPad
     def call(self, method, path, body=None, token=TOKEN):
